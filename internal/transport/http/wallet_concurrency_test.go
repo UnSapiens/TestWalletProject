@@ -37,35 +37,71 @@ func TestWalletConcurrency_1000Requests(t *testing.T) {
 	userRepo := repository.NewUserRepository(pool)
 	walletRepo := repository.NewWalletRepository(pool)
 
+	authSvc := service.NewAuthService(userRepo, "test-jwt-secret")
 	userSvc := service.NewUserService(userRepo)
 	walletSvc := service.NewWalletService(walletRepo)
 
+	authHandler := httptransport.NewAuthHandler(authSvc, logger)
 	userHandler := httptransport.NewUserHandler(userSvc, logger)
 	walletHandler := httptransport.NewWalletHandler(walletSvc, logger)
 
 	r := chi.NewRouter()
 	r.Route("/api/v1", func(r chi.Router) {
-		userHandler.RegisterRoutes(r)
-		walletHandler.RegisterRoutes(r)
+		authHandler.RegisterRoutes(r)
+		userHandler.RegisterPublicRoutes(r)
+		walletHandler.RegisterPublicRoutes(r)
+
+		r.Group(func(r chi.Router) {
+			r.Use(httptransport.AuthMiddleware(authSvc, logger))
+			userHandler.RegisterProtectedRoutes(r)
+			walletHandler.RegisterProtectedRoutes(r)
+		})
 	})
 
-	// 1. Создаем тестового пользователя и кошелек с начальным балансом 100 000
-	user, err := userSvc.Create(ctx, "Load Test User", fmt.Sprintf("load_%s@example.com", uuid.New().String()))
+	// 1. Регистрируем пользователя, получаем JWT и создаем кошелек с балансом 100 000
+	email := fmt.Sprintf("load_%s@example.com", uuid.New().String())
+	user, err := authSvc.Register(ctx, "Load Test User", email, "secret123")
 	if err != nil {
-		t.Fatalf("не удалось создать пользователя: %v", err)
+		t.Fatalf("не удалось зарегистрировать пользователя: %v", err)
 	}
 	defer func() { _ = userSvc.Delete(ctx, user.ID) }()
+
+	jwtToken, err := authSvc.Login(ctx, email, "secret123")
+	if err != nil {
+		t.Fatalf("не удалось получить JWT: %v", err)
+	}
 
 	initialBalance := int64(100_000)
 	wallet, err := walletSvc.Create(ctx, user.ID, initialBalance)
 	if err != nil {
 		t.Fatalf("не удалось создать кошелек: %v", err)
 	}
-	defer func() { _ = walletSvc.Delete(ctx, wallet.ID) }()
+	defer func() { _ = walletSvc.Delete(ctx, user.ID, wallet.ID) }()
 
-	// 2. Запускаем 1000 конкурентных HTTP-запросов одновременно по одному кошельку:
+	// 2. Проверяем идемпотентность: два идентичных запроса с одним Idempotency-Key
+	// должны изменить баланс только один раз (100000 + 500 = 100500).
+	idempKey := uuid.New().String()
+	for attempt := 0; attempt < 2; attempt++ {
+		payload, _ := json.Marshal(domain.WalletOperation{
+			WalletID:      wallet.ID,
+			OperationType: domain.OperationDeposit,
+			Amount:        500,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/wallet", bytes.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+jwtToken)
+		req.Header.Set("Idempotency-Key", idempKey)
+
+		rec := httptest.NewRecorder()
+		r.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("ожидался статус 200 при идемпотентном запросе, получен %d", rec.Code)
+		}
+	}
+
+	// 3. Запускаем 1000 конкурентных HTTP-запросов одновременно по одному кошельку:
 	// 500 пополнений по +100 и 500 списаний по -50.
-	// Ожидаемый итоговый баланс: 100000 + (500 * 100) - (500 * 50) = 125000.
+	// Ожидаемый итоговый баланс: 100500 + (500 * 100) - (500 * 50) = 125500.
 	const totalRequests = 1000
 	var wg sync.WaitGroup
 	var err50xCount atomic.Int64
@@ -94,6 +130,7 @@ func TestWalletConcurrency_1000Requests(t *testing.T) {
 
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/wallet", bytes.NewReader(payload))
 			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+jwtToken)
 			rec := httptest.NewRecorder()
 
 			r.ServeHTTP(rec, req)
@@ -116,7 +153,7 @@ func TestWalletConcurrency_1000Requests(t *testing.T) {
 		t.Fatalf("ПРОВАЛ: получено %d неожиданных ошибок", otherErrCount.Load())
 	}
 
-	// 3. Проверяем итоговый баланс через GET /api/v1/wallets/{WALLET_UUID}
+	// 4. Проверяем итоговый баланс через GET /api/v1/wallets/{WALLET_UUID}
 	getReq := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/v1/wallets/%s", wallet.ID), nil)
 	getRec := httptest.NewRecorder()
 	r.ServeHTTP(getRec, getReq)
@@ -130,7 +167,7 @@ func TestWalletConcurrency_1000Requests(t *testing.T) {
 		t.Fatalf("ошибка декодирования ответа: %v", err)
 	}
 
-	expectedBalance := int64(125_000)
+	expectedBalance := int64(125_500)
 	if updated.Balance != expectedBalance {
 		t.Fatalf("ГОНКА ДАННЫХ: ожидался баланс %d, получен %d", expectedBalance, updated.Balance)
 	}

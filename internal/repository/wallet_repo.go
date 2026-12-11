@@ -2,14 +2,15 @@ package repository
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-
 	"wallet-service/internal/domain"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -29,7 +30,7 @@ func (r *WalletRepository) Create(ctx context.Context, wallet *domain.Wallet) er
 	_, err := r.pool.Exec(ctx, query, wallet.ID, wallet.UserID, wallet.Balance, wallet.CreatedAt, wallet.UpdatedAt)
 	if err != nil {
 		var pgErr *pgconn.PgError
-		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+		if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.ForeignKeyViolation {
 			return domain.ErrUserNotFound
 		}
 		return fmt.Errorf("failed to call sp_wallet_create: %w", err)
@@ -94,11 +95,10 @@ func (r *WalletRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	return nil
 }
 
-// RunInTx открывает транзакцию, блокирует строку кошелька через fn_wallet_get_for_update,
-// передает текущий кошелек в callback-функцию бизнес-логики (в Go) и сохраняет новый баланс.
 func (r *WalletRepository) RunInTx(
 	ctx context.Context,
 	walletID uuid.UUID,
+	idempotencyKey string,
 	fn func(wallet *domain.Wallet) (int64, error),
 ) (*domain.Wallet, error) {
 	tx, err := r.pool.Begin(ctx)
@@ -109,6 +109,8 @@ func (r *WalletRepository) RunInTx(
 		_ = tx.Rollback(ctx)
 	}()
 
+	// 1. Блокируем строку кошелька (если параллельно придут 2 запроса с одним Idempotency-Key,
+	// второй подождет завершения первого и сразу увидит сохраненный результат)
 	var w domain.Wallet
 	queryGet := `SELECT id, user_id, balance, created_at, updated_at FROM fn_wallet_get_for_update($1)`
 	err = tx.QueryRow(ctx, queryGet, walletID).Scan(&w.ID, &w.UserID, &w.Balance, &w.CreatedAt, &w.UpdatedAt)
@@ -119,6 +121,23 @@ func (r *WalletRepository) RunInTx(
 		return nil, fmt.Errorf("failed to call fn_wallet_get_for_update: %w", err)
 	}
 
+	// 2. Если передан Idempotency-Key, проверяем, не была ли эта операция уже выполнена
+	if idempotencyKey != "" {
+		var savedJSON []byte
+		err := tx.QueryRow(ctx, `SELECT fn_idempotency_get($1)`, idempotencyKey).Scan(&savedJSON)
+		if err != nil {
+			return nil, fmt.Errorf("failed to call fn_idempotency_get: %w", err)
+		}
+		if len(savedJSON) > 0 {
+			var cachedWallet domain.Wallet
+			if err := json.Unmarshal(savedJSON, &cachedWallet); err != nil {
+				return nil, fmt.Errorf("failed to unmarshal cached response: %w", err)
+			}
+			return &cachedWallet, nil
+		}
+	}
+
+	// 3. Выполняем бизнес-логику в Go
 	newBalance, err := fn(&w)
 	if err != nil {
 		return nil, err
@@ -136,11 +155,24 @@ func (r *WalletRepository) RunInTx(
 		return nil, domain.ErrWalletNotFound
 	}
 
+	w.Balance = newBalance
+	w.UpdatedAt = now
+
+	// 4. Сохраняем результат по ключу идемпотентности в той же транзакции
+	if idempotencyKey != "" {
+		respBytes, err := json.Marshal(&w)
+		if err != nil {
+			return nil, fmt.Errorf("failed to marshal response for idempotency: %w", err)
+		}
+		_, err = tx.Exec(ctx, `CALL sp_idempotency_save($1, $2, $3, $4)`, idempotencyKey, walletID, respBytes, now)
+		if err != nil {
+			return nil, fmt.Errorf("failed to call sp_idempotency_save: %w", err)
+		}
+	}
+
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
-	w.Balance = newBalance
-	w.UpdatedAt = now
 	return &w, nil
 }

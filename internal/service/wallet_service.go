@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/google/uuid"
-
 	"wallet-service/internal/domain"
+
+	"github.com/google/uuid"
 )
 
 type WalletRepository interface {
@@ -15,7 +15,7 @@ type WalletRepository interface {
 	GetByID(ctx context.Context, id uuid.UUID) (*domain.Wallet, error)
 	GetAll(ctx context.Context, limit, offset int) ([]domain.Wallet, error)
 	Delete(ctx context.Context, id uuid.UUID) error
-	RunInTx(ctx context.Context, walletID uuid.UUID, fn func(wallet *domain.Wallet) (int64, error)) (*domain.Wallet, error)
+	RunInTx(ctx context.Context, walletID uuid.UUID, idempotencyKey string, fn func(wallet *domain.Wallet) (int64, error)) (*domain.Wallet, error)
 }
 
 type WalletService struct {
@@ -62,11 +62,19 @@ func (s *WalletService) GetAll(ctx context.Context, limit, offset int) ([]domain
 	return s.repo.GetAll(ctx, limit, offset)
 }
 
-func (s *WalletService) Delete(ctx context.Context, id uuid.UUID) error {
-	return s.repo.Delete(ctx, id)
+func (s *WalletService) Delete(ctx context.Context, currentUserID, walletID uuid.UUID) error {
+	w, err := s.repo.GetByID(ctx, walletID)
+	if err != nil {
+		return err
+	}
+	if w.UserID != currentUserID {
+		return domain.ErrForbidden
+	}
+
+	return s.repo.Delete(ctx, walletID)
 }
 
-func (s *WalletService) ProcessOperation(ctx context.Context, op domain.WalletOperation) (*domain.Wallet, error) {
+func (s *WalletService) ProcessOperation(ctx context.Context, currentUserID uuid.UUID, op domain.WalletOperation) (*domain.Wallet, error) {
 	if op.Amount <= 0 {
 		return nil, domain.ErrInvalidAmount
 	}
@@ -75,7 +83,11 @@ func (s *WalletService) ProcessOperation(ctx context.Context, op domain.WalletOp
 		return nil, domain.ErrInvalidOperation
 	}
 
-	updatedWallet, err := s.repo.RunInTx(ctx, op.WalletID, func(wallet *domain.Wallet) (int64, error) {
+	updatedWallet, err := s.repo.RunInTx(ctx, op.WalletID, op.IdempotencyKey, func(wallet *domain.Wallet) (int64, error) {
+		if wallet.UserID != currentUserID {
+			return 0, domain.ErrForbidden
+		}
+
 		switch op.OperationType {
 		case domain.OperationDeposit:
 			return wallet.Balance + op.Amount, nil

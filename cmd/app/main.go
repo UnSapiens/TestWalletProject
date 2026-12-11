@@ -12,24 +12,26 @@ import (
 	"syscall"
 	"time"
 
+	_ "wallet-service/docs"
 	"wallet-service/internal/config"
 	"wallet-service/internal/repository"
 	"wallet-service/internal/service"
 	httptransport "wallet-service/internal/transport/http"
-
-	_ "wallet-service/docs"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	httpSwagger "github.com/swaggo/http-swagger"
 )
 
-// Wallet Service
-// @title           Wallet Service API
-// @version         1.0
-// @description     REST API сервис для управления пользователями и балансами кошельков.
-// @host            localhost:8080
-// @BasePath        /api/v1
+// @title                       Wallet Service API
+// @version                     1.0
+// @description                 REST API сервис для управления пользователями и балансами кошельков.
+// @host                        localhost:8080
+// @BasePath                    /api/v1
+// @securityDefinitions.apikey  BearerAuth
+// @in                          header
+// @name                        Authorization
+// @description                 Введите токен в формате: Bearer <ваш_JWT>
 func main() {
 	cfg, err := config.Load("config.env")
 	if err != nil {
@@ -51,29 +53,36 @@ func main() {
 	defer pool.Close()
 	log.Info("connected to postgresql")
 
-	// Инициализация слоев (Dependency Injection)
 	userRepo := repository.NewUserRepository(pool)
 	walletRepo := repository.NewWalletRepository(pool)
 
+	authService := service.NewAuthService(userRepo, cfg.JWTSecret)
 	userService := service.NewUserService(userRepo)
 	walletService := service.NewWalletService(walletRepo)
 
+	authHandler := httptransport.NewAuthHandler(authService, log)
 	userHandler := httptransport.NewUserHandler(userService, log)
 	walletHandler := httptransport.NewWalletHandler(walletService, log)
 
-	// Настройка роутера chi
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(httptransport.LoggerMiddleware(log))
 	r.Use(middleware.Recoverer)
 
-	// Эндпоинт для Swagger UI: http://localhost:8080/swagger/index.html
 	r.Get("/swagger/*", httpSwagger.WrapHandler)
 
-	// Маршруты API v1
 	r.Route("/api/v1", func(r chi.Router) {
-		userHandler.RegisterRoutes(r)
-		walletHandler.RegisterRoutes(r)
+		// Публичные эндпоинты (регистрация, вход и чтение)
+		authHandler.RegisterRoutes(r)
+		userHandler.RegisterPublicRoutes(r)
+		walletHandler.RegisterPublicRoutes(r)
+
+		// Защищенные эндпоинты (требуют валидный JWT в заголовке Authorization)
+		r.Group(func(r chi.Router) {
+			r.Use(httptransport.AuthMiddleware(authService, log))
+			userHandler.RegisterProtectedRoutes(r)
+			walletHandler.RegisterProtectedRoutes(r)
+		})
 	})
 
 	srv := &http.Server{
@@ -84,7 +93,6 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
-	// Запуск HTTP-сервера в отдельной горутине
 	go func() {
 		log.Info("http server is listening", slog.String("addr", srv.Addr))
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -93,7 +101,6 @@ func main() {
 		}
 	}()
 
-	// Ожидание сигнала завершения (SIGINT / SIGTERM)
 	<-ctx.Done()
 	log.Info("shutting down gracefully...")
 
@@ -120,8 +127,5 @@ func setupLogger(levelStr string) *slog.Logger {
 		level = slog.LevelInfo
 	}
 
-	handler := slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{
-		Level: level,
-	})
-	return slog.New(handler)
+	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: level}))
 }

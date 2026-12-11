@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+
 	"wallet-service/internal/domain"
 
 	"github.com/go-chi/chi/v5"
@@ -27,25 +28,17 @@ type UserHandler struct {
 }
 
 func NewUserHandler(service UserService, log *slog.Logger) *UserHandler {
-	return &UserHandler{
-		service: service,
-		log:     log,
-	}
+	return &UserHandler{service: service, log: log}
 }
 
-func (h *UserHandler) RegisterRoutes(r chi.Router) {
-	r.Route("/users", func(r chi.Router) {
-		r.Post("/", h.Create)
-		r.Get("/", h.GetAll)
-		r.Get("/{id}", h.GetByID)
-		r.Put("/{id}", h.Update)
-		r.Delete("/{id}", h.Delete)
-	})
+func (h *UserHandler) RegisterPublicRoutes(r chi.Router) {
+	r.Get("/users", h.GetAll)
+	r.Get("/users/{id}", h.GetByID)
 }
 
-type createUserRequest struct {
-	Name  string `json:"name" example:"Ivan Petrov"`
-	Email string `json:"email" example:"ivan@example.com"`
+func (h *UserHandler) RegisterProtectedRoutes(r chi.Router) {
+	r.Put("/users/{id}", h.Update)
+	r.Delete("/users/{id}", h.Delete)
 }
 
 type updateUserRequest struct {
@@ -53,55 +46,16 @@ type updateUserRequest struct {
 	Email string `json:"email" example:"ivan.new@example.com"`
 }
 
-// Create godoc
-// @Summary      Создать пользователя
-// @Description  Создает нового пользователя в системе
-// @Tags         users
-// @Accept       json
-// @Produce      json
-// @Param        input  body      createUserRequest  true  "Данные пользователя"
-// @Success      201    {object}  domain.User
-// @Failure      400    {object}  ErrorResponse
-// @Failure      409    {object}  ErrorResponse
-// @Failure      500    {object}  ErrorResponse
-// @Router       /users [post]
-func (h *UserHandler) Create(w http.ResponseWriter, r *http.Request) {
-	var req createUserRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, r, h.log, http.StatusBadRequest, "invalid request body", err)
-		return
-	}
-
-	user, err := h.service.Create(r.Context(), req.Name, req.Email)
-	if err != nil {
-		switch {
-		case errors.Is(err, domain.ErrInvalidUserInput):
-			writeError(w, r, h.log, http.StatusBadRequest, err.Error(), err)
-		case errors.Is(err, domain.ErrUserAlreadyExists):
-			writeError(w, r, h.log, http.StatusConflict, err.Error(), err)
-		default:
-			writeError(w, r, h.log, http.StatusInternalServerError, "failed to create user", err)
-		}
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, user)
-}
-
 // GetByID godoc
 // @Summary      Получить пользователя по ID
-// @Description  Возвращает данные пользователя по его UUID
 // @Tags         users
 // @Produce      json
 // @Param        id   path      string  true  "User UUID"
 // @Success      200  {object}  domain.User
-// @Failure      400  {object}  ErrorResponse
-// @Failure      404  {object}  ErrorResponse
-// @Failure      500  {object}  ErrorResponse
+// @Failure      400,404  {object}  ErrorResponse
 // @Router       /users/{id} [get]
 func (h *UserHandler) GetByID(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeError(w, r, h.log, http.StatusBadRequest, "invalid user id format", err)
 		return
@@ -122,13 +76,11 @@ func (h *UserHandler) GetByID(w http.ResponseWriter, r *http.Request) {
 
 // GetAll godoc
 // @Summary      Список пользователей
-// @Description  Возвращает список пользователей с пагинацией
 // @Tags         users
 // @Produce      json
-// @Param        limit   query     int  false  "Лимит записей (по умолчанию 20)"
-// @Param        offset  query     int  false  "Смещение (по умолчанию 0)"
+// @Param        limit   query     int  false  "Лимит записей"
+// @Param        offset  query     int  false  "Смещение"
 // @Success      200     {array}   domain.User
-// @Failure      500     {object}  ErrorResponse
 // @Router       /users [get]
 func (h *UserHandler) GetAll(w http.ResponseWriter, r *http.Request) {
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -145,23 +97,34 @@ func (h *UserHandler) GetAll(w http.ResponseWriter, r *http.Request) {
 
 // Update godoc
 // @Summary      Обновить пользователя
-// @Description  Обновляет имя и email пользователя по его UUID
 // @Tags         users
+// @Security     BearerAuth
 // @Accept       json
 // @Produce      json
 // @Param        id     path      string             true  "User UUID"
 // @Param        input  body      updateUserRequest  true  "Новые данные пользователя"
 // @Success      200    {object}  domain.User
 // @Failure      400    {object}  ErrorResponse
+// @Failure      401    {object}  ErrorResponse
+// @Failure      403    {object}  ErrorResponse
 // @Failure      404    {object}  ErrorResponse
 // @Failure      409    {object}  ErrorResponse
-// @Failure      500    {object}  ErrorResponse
 // @Router       /users/{id} [put]
 func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
+	currentUserID, ok := GetUserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, r, h.log, http.StatusUnauthorized, "unauthorized", domain.ErrUnauthorized)
+		return
+	}
+
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeError(w, r, h.log, http.StatusBadRequest, "invalid user id format", err)
+		return
+	}
+
+	if id != currentUserID {
+		writeError(w, r, h.log, http.StatusForbidden, "you can only update your own profile", domain.ErrForbidden)
 		return
 	}
 
@@ -191,20 +154,27 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete godoc
 // @Summary      Удалить пользователя
-// @Description  Удаляет пользователя по UUID (запрещено, если у пользователя есть кошельки)
 // @Tags         users
+// @Security     BearerAuth
 // @Param        id   path  string  true  "User UUID"
 // @Success      204  "No Content"
-// @Failure      400  {object}  ErrorResponse
-// @Failure      404  {object}  ErrorResponse
-// @Failure      409  {object}  ErrorResponse
-// @Failure      500  {object}  ErrorResponse
+// @Failure      400,401,403,404,409  {object}  ErrorResponse
 // @Router       /users/{id} [delete]
 func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-	id, err := uuid.Parse(idStr)
+	currentUserID, ok := GetUserIDFromContext(r.Context())
+	if !ok {
+		writeError(w, r, h.log, http.StatusUnauthorized, "unauthorized", domain.ErrUnauthorized)
+		return
+	}
+
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
 	if err != nil {
 		writeError(w, r, h.log, http.StatusBadRequest, "invalid user id format", err)
+		return
+	}
+
+	if id != currentUserID {
+		writeError(w, r, h.log, http.StatusForbidden, "you can only delete your own profile", domain.ErrForbidden)
 		return
 	}
 

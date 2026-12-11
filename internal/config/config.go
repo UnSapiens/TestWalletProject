@@ -18,6 +18,7 @@ type Config struct {
 	DBName     string `env:"DB_NAME" env-required:"true"`
 	DBSSLMode  string `env:"DB_SSLMODE" env-default:"disable"`
 	DBMaxConns int32  `env:"DB_MAX_CONNS" env-default:"50"`
+	JWTSecret  string `env:"JWT_SECRET" env-required:"true"`
 }
 
 func Load(path string) (*Config, error) {

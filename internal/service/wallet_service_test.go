@@ -13,12 +13,14 @@ import (
 )
 
 type mockWalletRepo struct {
-	wallets map[uuid.UUID]*domain.Wallet
+	wallets   map[uuid.UUID]*domain.Wallet
+	idempKeys map[string]domain.Wallet
 }
 
 func newMockWalletRepo() *mockWalletRepo {
 	return &mockWalletRepo{
-		wallets: make(map[uuid.UUID]*domain.Wallet),
+		wallets:   make(map[uuid.UUID]*domain.Wallet),
+		idempKeys: make(map[string]domain.Wallet),
 	}
 }
 
@@ -54,11 +56,18 @@ func (m *mockWalletRepo) Delete(ctx context.Context, id uuid.UUID) error {
 func (m *mockWalletRepo) RunInTx(
 	ctx context.Context,
 	walletID uuid.UUID,
+	idempotencyKey string,
 	fn func(wallet *domain.Wallet) (int64, error),
 ) (*domain.Wallet, error) {
 	w, ok := m.wallets[walletID]
 	if !ok {
 		return nil, domain.ErrWalletNotFound
+	}
+
+	if idempotencyKey != "" {
+		if cached, exists := m.idempKeys[idempotencyKey]; exists {
+			return &cached, nil
+		}
 	}
 
 	newBalance, err := fn(w)
@@ -68,16 +77,22 @@ func (m *mockWalletRepo) RunInTx(
 
 	w.Balance = newBalance
 	w.UpdatedAt = time.Now().UTC()
+
+	if idempotencyKey != "" {
+		m.idempKeys[idempotencyKey] = *w
+	}
 	return w, nil
 }
 
 func TestWalletService_ProcessOperation(t *testing.T) {
 	ctx := context.Background()
 	walletID := uuid.New()
-	userID := uuid.New()
+	ownerID := uuid.New()
+	strangerID := uuid.New()
 
 	tests := []struct {
 		name            string
+		callerID        uuid.UUID
 		initialBalance  int64
 		op              domain.WalletOperation
 		expectedBalance int64
@@ -85,6 +100,7 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 	}{
 		{
 			name:           "Успешное пополнение (DEPOSIT)",
+			callerID:       ownerID,
 			initialBalance: 1000,
 			op: domain.WalletOperation{
 				WalletID:      walletID,
@@ -96,6 +112,7 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 		},
 		{
 			name:           "Успешное списание (WITHDRAW)",
+			callerID:       ownerID,
 			initialBalance: 1000,
 			op: domain.WalletOperation{
 				WalletID:      walletID,
@@ -106,7 +123,20 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 			expectedErr:     nil,
 		},
 		{
+			name:           "Ошибка: попытка операции с чужим кошельком",
+			callerID:       strangerID,
+			initialBalance: 1000,
+			op: domain.WalletOperation{
+				WalletID:      walletID,
+				OperationType: domain.OperationWithdraw,
+				Amount:        100,
+			},
+			expectedBalance: 1000,
+			expectedErr:     domain.ErrForbidden,
+		},
+		{
 			name:           "Ошибка: недостаточно средств",
+			callerID:       ownerID,
 			initialBalance: 300,
 			op: domain.WalletOperation{
 				WalletID:      walletID,
@@ -118,6 +148,7 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 		},
 		{
 			name:           "Ошибка: отрицательная сумма",
+			callerID:       ownerID,
 			initialBalance: 1000,
 			op: domain.WalletOperation{
 				WalletID:      walletID,
@@ -129,6 +160,7 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 		},
 		{
 			name:           "Ошибка: неизвестный тип операции",
+			callerID:       ownerID,
 			initialBalance: 1000,
 			op: domain.WalletOperation{
 				WalletID:      walletID,
@@ -140,6 +172,7 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 		},
 		{
 			name:           "Ошибка: кошелек не найден",
+			callerID:       ownerID,
 			initialBalance: 1000,
 			op: domain.WalletOperation{
 				WalletID:      uuid.New(),
@@ -156,12 +189,12 @@ func TestWalletService_ProcessOperation(t *testing.T) {
 			repo := newMockWalletRepo()
 			repo.wallets[walletID] = &domain.Wallet{
 				ID:      walletID,
-				UserID:  userID,
+				UserID:  ownerID,
 				Balance: tt.initialBalance,
 			}
 
 			svc := service.NewWalletService(repo)
-			res, err := svc.ProcessOperation(ctx, tt.op)
+			res, err := svc.ProcessOperation(ctx, tt.callerID, tt.op)
 
 			if !errors.Is(err, tt.expectedErr) {
 				t.Fatalf("expected error %v, got %v", tt.expectedErr, err)

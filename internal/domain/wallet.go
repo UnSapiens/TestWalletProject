@@ -19,6 +19,7 @@ var (
 	ErrInsufficientFunds = errors.New("insufficient funds")
 	ErrInvalidOperation  = errors.New("invalid operation type")
 	ErrInvalidAmount     = errors.New("amount must be greater than zero")
+	ErrForbidden         = errors.New("access to this wallet is forbidden")
 )
 
 type Wallet struct {
@@ -30,7 +31,8 @@ type Wallet struct {
 }
 
 type WalletOperation struct {
-	WalletID      uuid.UUID     `json:"walletId"`
-	OperationType OperationType `json:"operationType"`
-	Amount        int64         `json:"amount"`
+	WalletID       uuid.UUID     `json:"walletId"`
+	OperationType  OperationType `json:"operationType"`
+	Amount         int64         `json:"amount"`
+	IdempotencyKey string        `json:"-"`
 }

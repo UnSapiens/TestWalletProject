@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
     email VARCHAR(255) UNIQUE NOT NULL,
+    password_hash VARCHAR(255) NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -20,6 +21,13 @@ CREATE TABLE IF NOT EXISTS wallets (
 
 CREATE INDEX IF NOT EXISTS idx_wallets_user_id ON wallets(user_id);
 
+CREATE TABLE IF NOT EXISTS idempotency_keys (
+    idempotency_key VARCHAR(255) PRIMARY KEY,
+    wallet_id UUID NOT NULL,
+    response_body JSONB NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- ==========================================
 -- 2. USERS: Хранимые функции и процедуры
 -- ==========================================
@@ -28,13 +36,14 @@ CREATE OR REPLACE PROCEDURE sp_user_create(
     p_id UUID,
     p_name VARCHAR,
     p_email VARCHAR,
+    p_password_hash VARCHAR,
     p_created_at TIMESTAMPTZ,
     p_updated_at TIMESTAMPTZ
 )
 LANGUAGE plpgsql AS $$
 BEGIN
-    INSERT INTO users (id, name, email, created_at, updated_at)
-    VALUES (p_id, p_name, p_email, p_created_at, p_updated_at);
+    INSERT INTO users (id, name, email, password_hash, created_at, updated_at)
+    VALUES (p_id, p_name, p_email, p_password_hash, p_created_at, p_updated_at);
 END;
 $$;
 
@@ -43,15 +52,34 @@ RETURNS TABLE (
     id UUID,
     name VARCHAR,
     email VARCHAR,
+    password_hash VARCHAR,
     created_at TIMESTAMPTZ,
     updated_at TIMESTAMPTZ
 )
 LANGUAGE plpgsql AS $$
 BEGIN
     RETURN QUERY
-    SELECT u.id, u.name, u.email, u.created_at, u.updated_at
+    SELECT u.id, u.name, u.email, u.password_hash, u.created_at, u.updated_at
     FROM users u
     WHERE u.id = p_id;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION fn_user_get_by_email(p_email VARCHAR)
+RETURNS TABLE (
+    id UUID,
+    name VARCHAR,
+    email VARCHAR,
+    password_hash VARCHAR,
+    created_at TIMESTAMPTZ,
+    updated_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql AS $$
+BEGIN
+    RETURN QUERY
+    SELECT u.id, u.name, u.email, u.password_hash, u.created_at, u.updated_at
+    FROM users u
+    WHERE u.email = p_email;
 END;
 $$;
 
@@ -107,7 +135,7 @@ END;
 $$;
 
 -- ==========================================
--- 3. WALLETS: Хранимые функции и процедуры
+-- 3. WALLETS & IDEMPOTENCY: Хранимые функции
 -- ==========================================
 
 CREATE OR REPLACE PROCEDURE sp_wallet_create(
@@ -206,5 +234,33 @@ BEGIN
     
     GET DIAGNOSTICS v_rows = ROW_COUNT;
     RETURN v_rows;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION fn_idempotency_get(p_key VARCHAR)
+RETURNS JSONB
+LANGUAGE plpgsql AS $$
+DECLARE
+    v_resp JSONB;
+BEGIN
+    SELECT response_body INTO v_resp
+    FROM idempotency_keys
+    WHERE idempotency_key = p_key;
+    
+    RETURN v_resp;
+END;
+$$;
+
+CREATE OR REPLACE PROCEDURE sp_idempotency_save(
+    p_key VARCHAR,
+    p_wallet_id UUID,
+    p_response_body JSONB,
+    p_created_at TIMESTAMPTZ
+)
+LANGUAGE plpgsql AS $$
+BEGIN
+    INSERT INTO idempotency_keys (idempotency_key, wallet_id, response_body, created_at)
+    VALUES (p_key, p_wallet_id, p_response_body, p_created_at)
+    ON CONFLICT (idempotency_key) DO NOTHING;
 END;
 $$;

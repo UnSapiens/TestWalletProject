@@ -48,7 +48,27 @@ definitions:
       error:
         type: string
     type: object
-  http.createUserRequest:
+  http.createWalletRequest:
+    properties:
+      initial_balance:
+        example: 1000
+        type: integer
+    type: object
+  http.loginRequest:
+    properties:
+      email:
+        example: ivan@example.com
+        type: string
+      password:
+        example: secret123
+        type: string
+    type: object
+  http.loginResponse:
+    properties:
+      access_token:
+        type: string
+    type: object
+  http.registerRequest:
     properties:
       email:
         example: ivan@example.com
@@ -56,14 +76,8 @@ definitions:
       name:
         example: Ivan Petrov
         type: string
-    type: object
-  http.createWalletRequest:
-    properties:
-      initial_balance:
-        example: 1000
-        type: integer
-      user_id:
-        example: 550e8400-e29b-41d4-a716-446655440000
+      password:
+        example: secret123
         type: string
     type: object
   http.updateUserRequest:
@@ -82,45 +96,46 @@ info:
   title: Wallet Service API
   version: "1.0"
 paths:
-  /users:
-    get:
-      description: Возвращает список пользователей с пагинацией
+  /auth/login:
+    post:
+      consumes:
+      - application/json
       parameters:
-      - description: Лимит записей (по умолчанию 20)
-        in: query
-        name: limit
-        type: integer
-      - description: Смещение (по умолчанию 0)
-        in: query
-        name: offset
-        type: integer
+      - description: Учетные данные
+        in: body
+        name: input
+        required: true
+        schema:
+          $ref: '#/definitions/http.loginRequest'
       produces:
       - application/json
       responses:
         "200":
           description: OK
           schema:
-            items:
-              $ref: '#/definitions/domain.User'
-            type: array
-        "500":
-          description: Internal Server Error
+            $ref: '#/definitions/http.loginResponse'
+        "400":
+          description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-      summary: Список пользователей
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+      summary: Вход в систему и получение JWT
       tags:
-      - users
+      - auth
+  /auth/register:
     post:
       consumes:
       - application/json
-      description: Создает нового пользователя в системе
       parameters:
-      - description: Данные пользователя
+      - description: Данные регистрации
         in: body
         name: input
         required: true
         schema:
-          $ref: '#/definitions/http.createUserRequest'
+          $ref: '#/definitions/http.registerRequest'
       produces:
       - application/json
       responses:
@@ -136,17 +151,34 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
+      summary: Регистрация нового пользователя
+      tags:
+      - auth
+  /users:
+    get:
+      parameters:
+      - description: Лимит записей
+        in: query
+        name: limit
+        type: integer
+      - description: Смещение
+        in: query
+        name: offset
+        type: integer
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
           schema:
-            $ref: '#/definitions/http.ErrorResponse'
-      summary: Создать пользователя
+            items:
+              $ref: '#/definitions/domain.User'
+            type: array
+      summary: Список пользователей
       tags:
       - users
   /users/{id}:
     delete:
-      description: Удаляет пользователя по UUID (запрещено, если у пользователя есть
-        кошельки)
       parameters:
       - description: User UUID
         in: path
@@ -160,6 +192,14 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
@@ -168,15 +208,12 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Удалить пользователя
       tags:
       - users
     get:
-      description: Возвращает данные пользователя по его UUID
       parameters:
       - description: User UUID
         in: path
@@ -198,17 +235,12 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: Получить пользователя по ID
       tags:
       - users
     put:
       consumes:
       - application/json
-      description: Обновляет имя и email пользователя по его UUID
       parameters:
       - description: User UUID
         in: path
@@ -232,6 +264,14 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
@@ -240,10 +280,8 @@ paths:
           description: Conflict
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Обновить пользователя
       tags:
       - users
@@ -251,8 +289,11 @@ paths:
     post:
       consumes:
       - application/json
-      description: Выполняет операцию DEPOSIT или WITHDRAW по указанному кошельку
       parameters:
+      - description: Уникальный ключ операции (UUID)
+        in: header
+        name: Idempotency-Key
+        type: string
       - description: Параметры операции
         in: body
         name: input
@@ -270,26 +311,31 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Пополнение или списание средств
       tags:
       - wallets
   /wallets:
     get:
-      description: Возвращает список кошельков с пагинацией
       parameters:
-      - description: Лимит записей (по умолчанию 20)
+      - description: Лимит записей
         in: query
         name: limit
         type: integer
-      - description: Смещение (по умолчанию 0)
+      - description: Смещение
         in: query
         name: offset
         type: integer
@@ -302,19 +348,14 @@ paths:
             items:
               $ref: '#/definitions/domain.Wallet'
             type: array
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: Список кошельков
       tags:
       - wallets
     post:
       consumes:
       - application/json
-      description: Создает новый кошелек для существующего пользователя
       parameters:
-      - description: Данные для создания кошелька
+      - description: Начальный баланс
         in: body
         name: input
         required: true
@@ -331,20 +372,21 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Создать кошелек
       tags:
       - wallets
   /wallets/{walletId}:
     delete:
-      description: Удаляет кошелек по UUID
       parameters:
       - description: Wallet UUID
         in: path
@@ -358,19 +400,24 @@ paths:
           description: Bad Request
           schema:
             $ref: '#/definitions/http.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
+      security:
+      - BearerAuth: []
       summary: Удалить кошелек
       tags:
       - wallets
     get:
-      description: Возвращает информацию о кошельке и его текущий баланс по UUID
       parameters:
       - description: Wallet UUID
         in: path
@@ -392,11 +439,13 @@ paths:
           description: Not Found
           schema:
             $ref: '#/definitions/http.ErrorResponse'
-        "500":
-          description: Internal Server Error
-          schema:
-            $ref: '#/definitions/http.ErrorResponse'
       summary: Получить баланс кошелька
       tags:
       - wallets
+securityDefinitions:
+  BearerAuth:
+    description: 'Введите токен в формате: Bearer <ваш_JWT>'
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"
