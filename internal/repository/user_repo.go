@@ -106,6 +106,10 @@ func (r *UserRepository) Delete(ctx context.Context, id uuid.UUID) error {
 	var rowsAffected int
 	err := r.pool.QueryRow(ctx, query, id).Scan(&rowsAffected)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == pgerrcode.ForeignKeyViolation {
+			return domain.ErrUserHasWallets
+		}
 		return fmt.Errorf("failed to call fn_user_delete: %w", err)
 	}
 

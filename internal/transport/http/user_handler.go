@@ -191,12 +191,13 @@ func (h *UserHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 // Delete godoc
 // @Summary      Удалить пользователя
-// @Description  Удаляет пользователя и все его кошельки по UUID
+// @Description  Удаляет пользователя по UUID (запрещено, если у пользователя есть кошельки)
 // @Tags         users
 // @Param        id   path  string  true  "User UUID"
 // @Success      204  "No Content"
 // @Failure      400  {object}  ErrorResponse
 // @Failure      404  {object}  ErrorResponse
+// @Failure      409  {object}  ErrorResponse
 // @Failure      500  {object}  ErrorResponse
 // @Router       /users/{id} [delete]
 func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -208,11 +209,14 @@ func (h *UserHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := h.service.Delete(r.Context(), id); err != nil {
-		if errors.Is(err, domain.ErrUserNotFound) {
+		switch {
+		case errors.Is(err, domain.ErrUserNotFound):
 			writeError(w, r, h.log, http.StatusNotFound, err.Error(), err)
-			return
+		case errors.Is(err, domain.ErrUserHasWallets):
+			writeError(w, r, h.log, http.StatusConflict, err.Error(), err)
+		default:
+			writeError(w, r, h.log, http.StatusInternalServerError, "failed to delete user", err)
 		}
-		writeError(w, r, h.log, http.StatusInternalServerError, "failed to delete user", err)
 		return
 	}
 

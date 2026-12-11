@@ -61,6 +61,7 @@ func TestWalletConcurrency_1000Requests(t *testing.T) {
 	if err != nil {
 		t.Fatalf("не удалось создать кошелек: %v", err)
 	}
+	defer func() { _ = walletSvc.Delete(ctx, wallet.ID) }()
 
 	// 2. Запускаем 1000 конкурентных HTTP-запросов одновременно по одному кошельку:
 	// 500 пополнений по +100 и 500 списаний по -50.

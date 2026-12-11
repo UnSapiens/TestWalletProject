@@ -218,7 +218,7 @@ const docTemplate = `{
                 }
             },
             "delete": {
-                "description": "Удаляет пользователя и все его кошельки по UUID",
+                "description": "Удаляет пользователя по UUID (запрещено, если у пользователя есть кошельки)",
                 "tags": [
                     "users"
                 ],
@@ -244,6 +244,12 @@ const docTemplate = `{
                     },
                     "404": {
                         "description": "Not Found",
+                        "schema": {
+                            "$ref": "#/definitions/http.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
                         "schema": {
                             "$ref": "#/definitions/http.ErrorResponse"
                         }

@@ -145,7 +145,8 @@ paths:
       - users
   /users/{id}:
     delete:
-      description: Удаляет пользователя и все его кошельки по UUID
+      description: Удаляет пользователя по UUID (запрещено, если у пользователя есть
+        кошельки)
       parameters:
       - description: User UUID
         in: path
@@ -161,6 +162,10 @@ paths:
             $ref: '#/definitions/http.ErrorResponse'
         "404":
           description: Not Found
+          schema:
+            $ref: '#/definitions/http.ErrorResponse'
+        "409":
+          description: Conflict
           schema:
             $ref: '#/definitions/http.ErrorResponse'
         "500":

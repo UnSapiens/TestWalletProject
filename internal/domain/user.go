@@ -11,6 +11,7 @@ var (
 	ErrUserNotFound      = errors.New("user not found")
 	ErrUserAlreadyExists = errors.New("user with this email already exists")
 	ErrInvalidUserInput  = errors.New("invalid user input")
+	ErrUserHasWallets    = errors.New("cannot delete user, existing wallets")
 )
 
 type User struct {
