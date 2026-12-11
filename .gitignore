@@ -1,0 +1,20 @@
+# Собранные бинарники и тестовые файлы Go
+wallet-app
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+
+# Кэш сборки и отладки
+__debug_bin*
+tmp/
+vendor/
+
+# Системные файлы ОС и настройки редакторов
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
